@@ -31,17 +31,47 @@ jobs:
         shell: bash
         run: |
           python3 - <<'PY' > /tmp/repo_files.json
-          import json, os
-          skip = {".git", ".github"}
-          out=[]
+          import json
+          import os
+
+          SKIP_DIRS = {
+              ".git",
+              ".github",
+              "node_modules",
+              "__pycache__",
+              ".venv",
+              "venv"
+          }
+
+          MAX_SIZE = 200000
+          result = []
+
           for base, dirs, files in os.walk("."):
-              dirs[:] = [d for d in dirs if d not in skip and not d.startswith(".")]
-              for f in files:
-                  p=os.path.join(base,f).lstrip("./")
-                  if p in {"README.md"} or os.path.getsize(p) < 200000:
-                      out.append(p)
-          print(json.dumps(out[:120]))
+              dirs[:] = [
+                  d for d in dirs
+                  if d not in SKIP_DIRS
+                  and not d.startswith(".")
+              ]
+
+              for filename in files:
+                  path = os.path.join(base, filename)
+
+                  try:
+                      relative = os.path.relpath(path, ".")
+                      size = os.path.getsize(path)
+                  except OSError:
+                      continue
+
+                  if relative == "README.md" or size < MAX_SIZE:
+                      result.append(relative)
+
+          result = sorted(set(result))[:120]
+
+          print(json.dumps(result))
+
           PY
+
+          echo "Repository files:"
           cat /tmp/repo_files.json
 
       - name: Ask free Workers AI developer
