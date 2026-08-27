@@ -193,140 +193,97 @@ jobs:
 
           WORKER_URL="${WORKER_URL%/}"
 
-          python3 - <<'PY'
+          echo "Testing /agent with repository data..."
 
+          python3 - <<'PY'
           import json
           import os
           import urllib.request
           import urllib.error
 
-          worker_url = os.environ["WORKER_URL"].rstrip("/")
-          agent_secret = os.environ["AGENT_SECRET"]
-          prompt = os.environ["PROMPT"]
-
-          with open("/tmp/repo_files.json", "r", encoding="utf-8") as f:
-              repo_files = json.load(f)
+          with open("/tmp/repo_files.json", "r") as f:
+              files = json.load(f)
 
           payload = {
-              "prompt": prompt,
-              "repo_files": repo_files
+              "prompt": os.environ["PROMPT"],
+              "repo_files": files
           }
 
           data = json.dumps(payload).encode("utf-8")
 
-          url = worker_url + "/agent"
+          url = os.environ["WORKER_URL"].rstrip("/") + "/agent"
 
-          print("Calling:", url)
-          print("Prompt length:", len(prompt))
-          print("Repository files:", len(repo_files))
+          print("URL:", url)
+          print("Payload size:", len(data))
+          print("Files:", len(files))
 
-          request = urllib.request.Request(
+          req = urllib.request.Request(
               url,
               data=data,
-              method="POST"
-          )
-
-          request.add_header(
-              "content-type",
-              "application/json"
-          )
-
-          request.add_header(
-              "x-agent-secret",
-              agent_secret
+              method="POST",
+              headers={
+                  "Content-Type": "application/json",
+                  "User-Agent": "Telegram-AI-Developer-GitHub-Actions/1.0",
+                  "x-agent-secret": os.environ["AGENT_SECRET"]
+              }
           )
 
           try:
-
-              with urllib.request.urlopen(
-                  request,
-                  timeout=120
-              ) as response:
-
-                  status = response.status
+              with urllib.request.urlopen(req, timeout=120) as response:
                   body = response.read().decode("utf-8")
 
-                  print("Worker status:", status)
-
-                  if status != 200:
-                      print(body)
-                      raise SystemExit(
-                          f"Worker returned HTTP {status}"
-                      )
-
-          except urllib.error.HTTPError as error:
-
-              print("")
-              print("================================")
-              print("WORKER HTTP ERROR")
-              print("================================")
-
-              print("Status:", error.code)
-              print("Reason:", error.reason)
-
-              try:
-                  body = error.read().decode(
-                      "utf-8",
-                      errors="replace"
-                  )
-
-                  print("Response:")
+                  print("HTTP:", response.status)
                   print(body)
 
-              except Exception:
-                  pass
+                  if response.status != 200:
+                      raise SystemExit(
+                          f"Worker returned HTTP {response.status}"
+                      )
 
-              raise SystemExit(
-                  f"Worker returned HTTP {error.code}"
+          except urllib.error.HTTPError as e:
+
+              print("")
+              print("========== WORKER ERROR ==========")
+              print("HTTP:", e.code)
+              print("Reason:", e.reason)
+
+              body = e.read().decode(
+                  "utf-8",
+                  errors="replace"
               )
 
-          except Exception as error:
-
-              print("Worker connection error:")
-              print(str(error))
-
-              raise SystemExit(1)
-
-          with open(
-              "/tmp/patch.json",
-              "w",
-              encoding="utf-8"
-          ) as f:
-              f.write(body)
-
-          try:
-              result = json.loads(body)
-          except json.JSONDecodeError:
-
-              print("Worker did not return valid JSON:")
+              print("Response:")
               print(body)
 
+              print("")
+              print("Headers:")
+
+              for key, value in e.headers.items():
+                  print(f"{key}: {value}")
+
               raise SystemExit(
-                  "Invalid JSON returned by Worker"
+                  f"Worker returned HTTP {e.code}"
               )
 
+          open(
+              "/tmp/patch.json",
+              "w"
+          ).write(body)
+
+          result = json.loads(body)
+
           if "error" in result:
-
-              print("AI error:")
-              print(result["error"])
-
               raise SystemExit(
-                  str(result["error"])
+                  result["error"]
               )
 
           print("")
-          print("AI summary:")
+          print("AI Summary:")
           print(
               result.get(
                   "summary",
                   "AI patch generated"
               )
-          )
-
-          print("")
-          print(
-              "Files generated:",
-              len(result.get("files", []))
           )
 
           PY
