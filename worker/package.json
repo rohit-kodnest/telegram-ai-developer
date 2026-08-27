@@ -1,0 +1,12 @@
+{
+  "name": "telegram-ai-developer-worker",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "deploy": "wrangler deploy"
+  },
+  "dependencies": {
+    "wrangler": "^4.35.0"
+  },
+  "devDependencies": {}
+}

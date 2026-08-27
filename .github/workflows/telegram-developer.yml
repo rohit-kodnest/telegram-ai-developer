@@ -1,0 +1,157 @@
+name: Telegram AI Developer
+
+on:
+  workflow_dispatch:
+    inputs:
+      prompt:
+        description: "Coding task from Telegram"
+        required: true
+        type: string
+      chat_id:
+        description: "Telegram chat ID"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  developer:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Collect repository file list
+        id: files
+        shell: bash
+        run: |
+          python3 - <<'PY' > /tmp/repo_files.json
+          import json, os
+          skip = {".git", ".github"}
+          out=[]
+          for base, dirs, files in os.walk("."):
+              dirs[:] = [d for d in dirs if d not in skip and not d.startswith(".")]
+              for f in files:
+                  p=os.path.join(base,f).lstrip("./")
+                  if p in {"README.md"} or os.path.getsize(p) < 200000:
+                      out.append(p)
+          print(json.dumps(out[:120]))
+          PY
+          cat /tmp/repo_files.json
+
+      - name: Ask free Workers AI developer
+        id: ai
+        env:
+          WORKER_URL: ${{ secrets.AGENT_WORKER_URL }}
+          AGENT_SECRET: ${{ secrets.AGENT_SECRET }}
+          PROMPT: ${{ inputs.prompt }}
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import json, os, urllib.request
+
+          files = json.load(open("/tmp/repo_files.json"))
+          payload = json.dumps({
+              "prompt": os.environ["PROMPT"],
+              "repo_files": files
+          }).encode()
+
+          req = urllib.request.Request(
+              os.environ["WORKER_URL"] + "/agent",
+              data=payload,
+              method="POST",
+              headers={
+                  "content-type": "application/json",
+                  "x-agent-secret": os.environ["AGENT_SECRET"]
+              }
+          )
+
+          with urllib.request.urlopen(req, timeout=120) as r:
+              data = r.read().decode()
+          open("/tmp/patch.json","w").write(data)
+
+          obj=json.loads(data)
+          if "error" in obj:
+              raise SystemExit(obj["error"])
+          print(obj.get("summary","AI patch generated"))
+          PY
+
+      - name: Apply AI files safely
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import json, os, pathlib, re
+
+          obj=json.load(open("/tmp/patch.json"))
+          files=obj.get("files", [])
+          blocked = re.compile(
+              r"(^/|(^|/)\.\.(/|$)|(^|/)\.git(/|$)|"
+              r"(id_rsa|\.pem$|\.key$|\.env$|secrets?\.|credentials?)",
+              re.I
+          )
+
+          for item in files:
+              path=item.get("path","")
+              content=item.get("content","")
+              if not isinstance(path,str) or not isinstance(content,str):
+                  raise SystemExit("Invalid file entry")
+              if blocked.search(path):
+                  raise SystemExit(f"Blocked unsafe path: {path}")
+              if len(content) > 300000:
+                  raise SystemExit(f"File too large: {path}")
+
+              p=pathlib.Path(path)
+              p.parent.mkdir(parents=True, exist_ok=True)
+              p.write_text(content, encoding="utf-8")
+              print("Wrote", path)
+          PY
+
+      - name: Run generated tests
+        continue-on-error: true
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import json, subprocess, shlex
+
+          obj=json.load(open("/tmp/patch.json"))
+          tests=obj.get("tests", [])[:5]
+
+          blocked = [
+              "rm -rf", "sudo ", "shutdown", "reboot", "mkfs",
+              "dd if=", "curl | sh", "wget | sh", "chmod +s",
+              "git push --force", "git reset --hard"
+          ]
+
+          for command in tests:
+              if not isinstance(command,str) or len(command) > 300:
+                  print("Skipping invalid test command")
+                  continue
+              if any(x in command.lower() for x in blocked):
+                  print("Blocked test command:", command)
+                  continue
+
+              print("RUN:", command)
+              subprocess.run(command, shell=True, timeout=180)
+          PY
+
+      - name: Commit changes
+        shell: bash
+        env:
+          PROMPT: ${{ inputs.prompt }}
+        run: |
+          git config user.name "Telegram AI Developer"
+          git config user.email "actions@users.noreply.github.com"
+
+          git add -A
+          if git diff --cached --quiet; then
+            echo "No file changes."
+            exit 0
+          fi
+
+          git commit -m "AI developer: update project"
+          git push
