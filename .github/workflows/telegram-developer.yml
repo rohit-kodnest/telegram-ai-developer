@@ -18,29 +18,33 @@ permissions:
 
 jobs:
   developer:
-    name: AI Developer
+
     runs-on: ubuntu-latest
+
     timeout-minutes: 15
 
     steps:
 
       # --------------------------------------------------
-      # 1. Checkout repository
+      # CHECKOUT
       # --------------------------------------------------
 
       - name: Checkout repository
         uses: actions/checkout@v4
+
         with:
           fetch-depth: 1
 
 
       # --------------------------------------------------
-      # 2. Collect repository files
+      # COLLECT FILES
       # --------------------------------------------------
 
       - name: Collect repository files
         shell: bash
+
         run: |
+
           python3 - <<'PY' > /tmp/repo_files.json
 
           import json
@@ -52,16 +56,14 @@ jobs:
               "node_modules",
               "__pycache__",
               ".venv",
-              "venv",
-              "dist",
-              "build"
+              "venv"
           }
 
-          MAX_FILE_SIZE = 100000
+          MAX_SIZE = 200000
 
           result = []
 
-          for base, dirs, filenames in os.walk("."):
+          for base, dirs, files in os.walk("."):
 
               dirs[:] = [
                   d for d in dirs
@@ -69,220 +71,219 @@ jobs:
                   and not d.startswith(".")
               ]
 
-              for filename in filenames:
+              for filename in files:
 
-                  path = os.path.join(base, filename)
+                  path = os.path.join(
+                      base,
+                      filename
+                  )
 
                   try:
-                      relative = os.path.relpath(path, ".")
-                      size = os.path.getsize(path)
+                      relative = os.path.relpath(
+                          path,
+                          "."
+                      )
+
+                      size = os.path.getsize(
+                          path
+                      )
+
                   except OSError:
                       continue
 
-                  if size > MAX_FILE_SIZE:
-                      continue
-
-                  # Never send secrets
-                  lower = relative.lower()
-
                   if (
-                      ".env" in lower
-                      or "credentials" in lower
-                      or "secret" in lower
-                      or "id_rsa" in lower
-                      or lower.endswith(".pem")
-                      or lower.endswith(".key")
+                      relative == "README.md"
+                      or size < MAX_SIZE
                   ):
-                      continue
+                      result.append(
+                          relative
+                      )
 
-                  try:
-                      with open(path, "r", encoding="utf-8") as f:
-                          content = f.read()
-                  except (UnicodeDecodeError, OSError):
-                      continue
+          result = sorted(
+              set(result)
+          )[:120]
 
-                  result.append({
-                      "path": relative,
-                      "content": content
-                  })
-
-          # Keep request size reasonable
-          result = result[:80]
-
-          print(json.dumps(result))
+          print(
+              json.dumps(result)
+          )
 
           PY
 
-          echo "Repository files collected:"
-          python3 - <<'PY'
-          import json
-
-          files = json.load(open("/tmp/repo_files.json"))
-
-          print("Number of files:", len(files))
-
-          for item in files:
-              print("-", item["path"])
-          PY
+          echo "Repository files:"
+          cat /tmp/repo_files.json
 
 
       # --------------------------------------------------
-      # 3. Test Worker connection
-      # --------------------------------------------------
-
-      - name: Test AI Worker
-        env:
-          WORKER_URL: ${{ secrets.AGENT_WORKER_URL }}
-          AGENT_SECRET: ${{ secrets.AGENT_SECRET }}
-        shell: bash
-        run: |
-          set -e
-
-          if [ -z "$WORKER_URL" ]; then
-            echo "ERROR: AGENT_WORKER_URL secret is missing."
-            exit 1
-          fi
-
-          if [ -z "$AGENT_SECRET" ]; then
-            echo "ERROR: AGENT_SECRET secret is missing."
-            exit 1
-          fi
-
-          WORKER_URL="${WORKER_URL%/}"
-
-          echo "Testing Worker..."
-
-          HTTP_CODE=$(curl \
-            --silent \
-            --show-error \
-            --output /tmp/worker_test.json \
-            --write-out "%{http_code}" \
-            --request POST \
-            --header "content-type: application/json" \
-            --header "x-agent-secret: ${AGENT_SECRET}" \
-            --data '{"prompt":"Reply with a short JSON test response.","repo_files":[]}' \
-            "${WORKER_URL}/agent")
-
-          echo "Worker HTTP status: ${HTTP_CODE}"
-
-          echo "Worker response:"
-          cat /tmp/worker_test.json
-          echo
-
-          if [ "$HTTP_CODE" -ne 200 ]; then
-            echo ""
-            echo "ERROR: Worker rejected the request."
-            echo "HTTP status: ${HTTP_CODE}"
-            exit 1
-          fi
-
-
-      # --------------------------------------------------
-      # 4. Ask Cloudflare Workers AI
+      # CALL CLOUDFLARE WORKERS AI
       # --------------------------------------------------
 
       - name: Ask Workers AI developer
+
         id: ai
+
         env:
           WORKER_URL: ${{ secrets.AGENT_WORKER_URL }}
           AGENT_SECRET: ${{ secrets.AGENT_SECRET }}
           PROMPT: ${{ inputs.prompt }}
+
         shell: bash
+
         run: |
-          set -e
-
-          WORKER_URL="${WORKER_URL%/}"
-
-          echo "Testing /agent with repository data..."
 
           python3 - <<'PY'
+
           import json
           import os
           import urllib.request
           import urllib.error
 
-          with open("/tmp/repo_files.json", "r") as f:
-              files = json.load(f)
+          files = json.load(
+              open("/tmp/repo_files.json")
+          )
 
-          payload = {
+          payload = json.dumps({
               "prompt": os.environ["PROMPT"],
               "repo_files": files
-          }
+          }).encode("utf-8")
 
-          data = json.dumps(payload).encode("utf-8")
+          url = (
+              os.environ["WORKER_URL"]
+              .rstrip("/")
+              + "/agent"
+          )
 
-          url = os.environ["WORKER_URL"].rstrip("/") + "/agent"
+          print(
+              "Calling Worker:",
+              url
+          )
 
-          print("URL:", url)
-          print("Payload size:", len(data))
-          print("Files:", len(files))
+          print(
+              "Prompt length:",
+              len(os.environ["PROMPT"])
+          )
 
-          req = urllib.request.Request(
+          print(
+              "Repository files:",
+              len(files)
+          )
+
+          request = urllib.request.Request(
               url,
-              data=data,
+              data=payload,
               method="POST",
               headers={
-                  "Content-Type": "application/json",
-                  "User-Agent": "Telegram-AI-Developer-GitHub-Actions/1.0",
-                  "x-agent-secret": os.environ["AGENT_SECRET"]
+                  "content-type":
+                      "application/json",
+
+                  "x-agent-secret":
+                      os.environ["AGENT_SECRET"]
               }
           )
 
           try:
-              with urllib.request.urlopen(req, timeout=120) as response:
-                  body = response.read().decode("utf-8")
 
-                  print("HTTP:", response.status)
-                  print(body)
+              with urllib.request.urlopen(
+                  request,
+                  timeout=120
+              ) as response:
 
-                  if response.status != 200:
-                      raise SystemExit(
-                          f"Worker returned HTTP {response.status}"
-                      )
+                  data = response.read().decode(
+                      "utf-8"
+                  )
 
-          except urllib.error.HTTPError as e:
+                  print(
+                      "Worker HTTP status:",
+                      response.status
+                  )
 
-              print("")
-              print("========== WORKER ERROR ==========")
-              print("HTTP:", e.code)
-              print("Reason:", e.reason)
+                  print(
+                      "Worker response:"
+                  )
 
-              body = e.read().decode(
+                  print(data)
+
+          except urllib.error.HTTPError as error:
+
+              body = error.read().decode(
                   "utf-8",
                   errors="replace"
               )
 
-              print("Response:")
+              print(
+                  "WORKER HTTP ERROR"
+              )
+
+              print(
+                  "Status:",
+                  error.code
+              )
+
+              print(
+                  "Response:"
+              )
+
               print(body)
 
-              print("")
-              print("Headers:")
-
-              for key, value in e.headers.items():
-                  print(f"{key}: {value}")
-
               raise SystemExit(
-                  f"Worker returned HTTP {e.code}"
+                  f"Worker returned HTTP {error.code}"
               )
+
+          except Exception as error:
+
+              print(
+                  "Worker request failed:",
+                  error
+              )
+
+              raise
 
           open(
               "/tmp/patch.json",
               "w"
-          ).write(body)
+          ).write(data)
 
-          result = json.loads(body)
+          obj = json.loads(data)
 
-          if "error" in result:
+          if "error" in obj:
+
               raise SystemExit(
-                  result["error"]
+                  obj["error"]
               )
 
-          print("")
-          print("AI Summary:")
+          if not isinstance(
+              obj.get("files"),
+              list
+          ):
+
+              raise SystemExit(
+                  "Worker returned invalid files array"
+              )
+
           print(
-              result.get(
+              "AI summary:",
+              obj.get(
                   "summary",
                   "AI patch generated"
+              )
+          )
+
+          print(
+              "AI files:",
+              len(
+                  obj.get(
+                      "files",
+                      []
+                  )
+              )
+          )
+
+          print(
+              "AI tests:",
+              len(
+                  obj.get(
+                      "tests",
+                      []
+                  )
               )
           )
 
@@ -290,131 +291,137 @@ jobs:
 
 
       # --------------------------------------------------
-      # 5. Apply AI generated files
+      # APPLY FILES
       # --------------------------------------------------
 
       - name: Apply AI files safely
+
         shell: bash
+
         run: |
+
           python3 - <<'PY'
 
           import json
           import pathlib
           import re
 
-          with open(
-              "/tmp/patch.json",
-              "r",
-              encoding="utf-8"
-          ) as f:
-              obj = json.load(f)
+          obj = json.load(
+              open("/tmp/patch.json")
+          )
 
-          files = obj.get("files", [])
-
-          if not isinstance(files, list):
-              raise SystemExit(
-                  "AI returned invalid files list"
-              )
+          files = obj.get(
+              "files",
+              []
+          )
 
           blocked = re.compile(
-              r"(^/|"
-              r"(^|/)\.\.(/|$)|"
+              r"(^/|(^|/)\.\.(/|$)|"
               r"(^|/)\.git(/|$)|"
-              r"(^|/)\.env($|\.)|"
-              r"(^|/)id_rsa|"
-              r"\.pem$|"
-              r"\.key$|"
-              r"credentials|"
-              r"secrets?)",
+              r"(id_rsa|\.pem$|\.key$|"
+              r"\.env$|secrets?\.|credentials?)",
               re.I
           )
 
+          applied = 0
+
           for item in files:
 
-              if not isinstance(item, dict):
-                  raise SystemExit(
-                      "Invalid AI file entry"
-                  )
+              path = item.get(
+                  "path",
+                  ""
+              )
 
-              path = item.get("path", "")
-              content = item.get("content", "")
+              content = item.get(
+                  "content",
+                  ""
+              )
 
-              if not isinstance(path, str):
+              if not isinstance(
+                  path,
+                  str
+              ):
                   raise SystemExit(
                       "Invalid file path"
                   )
 
-              if not isinstance(content, str):
+              if not isinstance(
+                  content,
+                  str
+              ):
                   raise SystemExit(
-                      f"Invalid content: {path}"
+                      "Invalid file content"
                   )
 
               if not path:
+
                   raise SystemExit(
                       "Empty file path"
                   )
 
               if blocked.search(path):
+
                   raise SystemExit(
                       f"Blocked unsafe path: {path}"
                   )
 
               if len(content) > 300000:
+
                   raise SystemExit(
                       f"File too large: {path}"
                   )
 
-              target = pathlib.Path(path)
+              p = pathlib.Path(path)
 
-              target.parent.mkdir(
+              p.parent.mkdir(
                   parents=True,
                   exist_ok=True
               )
 
-              target.write_text(
+              p.write_text(
                   content,
                   encoding="utf-8"
               )
 
-              print("Wrote:", path)
+              print(
+                  "Wrote:",
+                  path
+              )
 
-          print("")
+              applied += 1
+
           print(
-              "Applied",
-              len(files),
-              "AI generated files."
+              f"Applied {applied} AI generated files."
           )
 
           PY
 
 
       # --------------------------------------------------
-      # 6. Run AI generated tests
+      # TEST
       # --------------------------------------------------
 
       - name: Run generated tests
+
         continue-on-error: true
+
         shell: bash
+
         run: |
+
           python3 - <<'PY'
 
           import json
           import subprocess
 
-          with open(
-              "/tmp/patch.json",
-              "r",
-              encoding="utf-8"
-          ) as f:
-              obj = json.load(f)
+          obj = json.load(
+              open("/tmp/patch.json")
+          )
 
-          tests = obj.get("tests", [])
-
-          if not isinstance(tests, list):
-              print("No valid tests returned.")
-              raise SystemExit(0)
-
-          tests = tests[:5]
+          tests = obj.get(
+              "tests",
+              []
+          )[:5]
 
           blocked = [
               "rm -rf",
@@ -427,24 +434,28 @@ jobs:
               "wget | sh",
               "chmod +s",
               "git push --force",
-              "git reset --hard",
-              ":(){:|:&};:",
+              "git reset --hard"
           ]
 
           for command in tests:
 
-              if not isinstance(command, str):
-                  continue
+              if not isinstance(
+                  command,
+                  str
+              ):
 
-              command = command.strip()
+                  print(
+                      "Skipping invalid test command"
+                  )
 
-              if not command:
                   continue
 
               if len(command) > 300:
+
                   print(
                       "Skipping long test command"
                   )
+
                   continue
 
               lower = command.lower()
@@ -453,14 +464,18 @@ jobs:
                   item in lower
                   for item in blocked
               ):
+
                   print(
-                      "Blocked test:",
+                      "Blocked test command:",
                       command
                   )
+
                   continue
 
-              print("")
-              print("RUN:", command)
+              print(
+                  "RUN:",
+                  command
+              )
 
               try:
 
@@ -475,77 +490,144 @@ jobs:
                       result.returncode
                   )
 
-              except subprocess.TimeoutExpired:
+              except Exception as error:
 
                   print(
-                      "Test timed out:",
-                      command
+                      "Test error:",
+                      error
                   )
 
           PY
 
 
       # --------------------------------------------------
-      # 7. Show changes
+      # SHOW CHANGES
       # --------------------------------------------------
 
       - name: Show changes
+
         shell: bash
+
         run: |
+
           echo "Git status:"
           git status --short
 
-          echo ""
+          echo
           echo "Git diff:"
+
           git diff --stat
 
 
       # --------------------------------------------------
-      # 8. Commit and push
+      # COMMIT
       # --------------------------------------------------
 
       - name: Commit changes
+
         shell: bash
+
         run: |
-          git config user.name "Telegram AI Developer"
-          git config user.email "actions@users.noreply.github.com"
+
+          git config user.name \
+            "Telegram AI Developer"
+
+          git config user.email \
+            "actions@users.noreply.github.com"
 
           git add -A
 
           if git diff --cached --quiet; then
+
             echo "No file changes generated."
-            exit 0
+
+          else
+
+            git commit \
+              -m "AI developer: update project"
+
+            git push
+
           fi
 
-          git commit -m "AI developer: update project"
-          git push
+
+      # --------------------------------------------------
+      # TELEGRAM NOTIFICATION
+      # --------------------------------------------------
 
       - name: Notify Telegram
-        if: always()
-        env:
-          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
-          CHAT_ID: ${{ inputs.chat_id }}
-          JOB_STATUS: ${{ job.status }}
-        shell: bash
-        run: |
-          if [ "$JOB_STATUS" = "success" ]; then
-            MESSAGE="✅ AI Developer completed successfully. Your requested changes have been processed and pushed to GitHub."
-          else
-            MESSAGE="❌ AI Developer failed. Please check the GitHub Actions run for the error details."
-          fi
 
-          export MESSAGE
+        if: always()
+
+        env:
+
+          TELEGRAM_BOT_TOKEN:
+            ${{ secrets.TELEGRAM_BOT_TOKEN }}
+
+          CHAT_ID:
+            ${{ inputs.chat_id }}
+
+          JOB_STATUS:
+            ${{ job.status }}
+
+        shell: bash
+
+        run: |
 
           python3 - <<'PY'
+
           import json
           import os
           import urllib.request
+          import urllib.error
 
-          token = os.environ["TELEGRAM_BOT_TOKEN"]
-          chat_id = os.environ["CHAT_ID"]
-          message = os.environ["MESSAGE"]
+          token = os.environ.get(
+              "TELEGRAM_BOT_TOKEN",
+              ""
+          ).strip()
 
-          url = f"https://api.telegram.org/bot{token}/sendMessage"
+          chat_id = os.environ.get(
+              "CHAT_ID",
+              ""
+          ).strip()
+
+          status = os.environ.get(
+              "JOB_STATUS",
+              "unknown"
+          )
+
+          if not token:
+
+              raise SystemExit(
+                  "TELEGRAM_BOT_TOKEN GitHub secret is missing"
+              )
+
+          if not chat_id:
+
+              raise SystemExit(
+                  "Telegram chat ID is missing"
+              )
+
+          if status == "success":
+
+              message = (
+                  "✅ AI Developer completed successfully.\n\n"
+                  "Your requested changes have been "
+                  "processed and pushed to GitHub."
+              )
+
+          else:
+
+              message = (
+                  "❌ AI Developer failed.\n\n"
+                  "Please check the GitHub Actions "
+                  "run for the error details."
+              )
+
+          url = (
+              "https://api.telegram.org/"
+              f"bot{token}/sendMessage"
+          )
 
           payload = json.dumps({
               "chat_id": chat_id,
@@ -557,13 +639,52 @@ jobs:
               data=payload,
               method="POST",
               headers={
-                  "content-type": "application/json"
+                  "content-type":
+                      "application/json"
               }
           )
 
           try:
-              with urllib.request.urlopen(request, timeout=30) as response:
-                  print(response.read().decode("utf-8"))
-          except Exception as error:
-              print("Telegram notification failed:", error)
+
+              with urllib.request.urlopen(
+                  request,
+                  timeout=30
+              ) as response:
+
+                  result = response.read().decode(
+                      "utf-8"
+                  )
+
+                  print(
+                      "Telegram response:"
+                  )
+
+                  print(result)
+
+                  obj = json.loads(
+                      result
+                  )
+
+                  if not obj.get("ok"):
+
+                      raise SystemExit(
+                          "Telegram API rejected message"
+                      )
+
+          except urllib.error.HTTPError as error:
+
+              body = error.read().decode(
+                  "utf-8",
+                  errors="replace"
+              )
+
+              print(
+                  "Telegram HTTP error:",
+                  error.code
+              )
+
+              print(body)
+
+              raise
+
           PY
