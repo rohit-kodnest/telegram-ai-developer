@@ -556,135 +556,49 @@ jobs:
       # --------------------------------------------------
 
       - name: Notify Telegram
-
         if: always()
-
         env:
-
-          TELEGRAM_BOT_TOKEN:
-            ${{ secrets.TELEGRAM_BOT_TOKEN }}
-
-          CHAT_ID:
-            ${{ inputs.chat_id }}
-
-          JOB_STATUS:
-            ${{ job.status }}
-
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          CHAT_ID: ${{ inputs.chat_id }}
+          JOB_STATUS: ${{ job.status }}
         shell: bash
-
         run: |
-
           python3 - <<'PY'
-
-          import json
           import os
+          import json
           import urllib.request
-          import urllib.error
-
-          token = os.environ.get(
-              "TELEGRAM_BOT_TOKEN",
-              ""
-          ).strip()
-
-          chat_id = os.environ.get(
-              "CHAT_ID",
-              ""
-          ).strip()
-
-          status = os.environ.get(
-              "JOB_STATUS",
-              "unknown"
-          )
-
-          if not token:
-
-              raise SystemExit(
-                  "TELEGRAM_BOT_TOKEN GitHub secret is missing"
-              )
-
-          if not chat_id:
-
-              raise SystemExit(
-                  "Telegram chat ID is missing"
-              )
-
+      
+          token = os.environ["TELEGRAM_BOT_TOKEN"]
+          chat_id = os.environ["CHAT_ID"]
+          status = os.environ["JOB_STATUS"]
+      
           if status == "success":
-
-              message = (
-                  "✅ AI Developer completed successfully.\n\n"
-                  "Your requested changes have been "
-                  "processed and pushed to GitHub."
+              text = (
+                  "✅ AI Developer completed successfully!\n\n"
+                  "Your requested changes have been processed and pushed to GitHub."
               )
-
           else:
-
-              message = (
+              text = (
                   "❌ AI Developer failed.\n\n"
-                  "Please check the GitHub Actions "
-                  "run for the error details."
+                  "Please check the GitHub Actions run for details."
               )
-
-          url = (
-              "https://api.telegram.org/"
-              f"bot{token}/sendMessage"
-          )
-
-          payload = json.dumps({
+      
+          url = f"https://api.telegram.org/bot{token}/sendMessage"
+      
+          data = json.dumps({
               "chat_id": chat_id,
-              "text": message
+              "text": text
           }).encode("utf-8")
-
-          request = urllib.request.Request(
+      
+          req = urllib.request.Request(
               url,
-              data=payload,
+              data=data,
               method="POST",
               headers={
-                  "content-type":
-                      "application/json"
+                  "Content-Type": "application/json"
               }
           )
-
-          try:
-
-              with urllib.request.urlopen(
-                  request,
-                  timeout=30
-              ) as response:
-
-                  result = response.read().decode(
-                      "utf-8"
-                  )
-
-                  print(
-                      "Telegram response:"
-                  )
-
-                  print(result)
-
-                  obj = json.loads(
-                      result
-                  )
-
-                  if not obj.get("ok"):
-
-                      raise SystemExit(
-                          "Telegram API rejected message"
-                      )
-
-          except urllib.error.HTTPError as error:
-
-              body = error.read().decode(
-                  "utf-8",
-                  errors="replace"
-              )
-
-              print(
-                  "Telegram HTTP error:",
-                  error.code
-              )
-
-              print(body)
-
-              raise
-
+      
+          with urllib.request.urlopen(req, timeout=30) as response:
+              print(response.read().decode())
           PY
